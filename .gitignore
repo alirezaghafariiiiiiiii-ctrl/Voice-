@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+output/*.wav
+models/*
+!models/.gitkeep
+voices/*
+!voices/.gitkeep
