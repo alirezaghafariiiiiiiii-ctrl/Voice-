@@ -134,7 +134,16 @@ class MainActivity : Activity() {
         c.addView(t)
         thread {
             try {
-                val r = Net.voiceChat(this, file.readBytes(), speak)
+                if (!speak) {
+                    val (said, ready) = Net.stt(this, file.readBytes())
+                    runOnUiThread { heard.text = said.ifBlank { "(صدایی شنیده نشد)" }; down() }
+                    val show = { a: String -> runOnUiThread { t.text = a; t.textSize = 15f; t.setTextColor(col("#EAF2FF")); down() } }
+                    if (ready.isNotBlank()) show(ready)
+                    else if (said.isNotBlank()) Net.stream(this, said) { show(it) }
+                    else show("دوباره امتحان کن")
+                    return@thread
+                }
+                val r = Net.voiceChat(this, file.readBytes(), true)
                 runOnUiThread {
                     heard.text = r.transcript.ifBlank { "(صدایی شنیده نشد)" }
                     val a = r.audio
@@ -232,13 +241,22 @@ class MainActivity : Activity() {
         thread {
             val out = ByteArrayOutputStream()
             try {
-                val rec = AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+                val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
                 val b = ByteArray(3200)
                 rec.startRecording()
+                var spoke = false; var quiet = 0
                 while (recording && out.size() < 32000 * 60) {
                     val n = rec.read(b, 0, b.size)
-                    if (n > 0) out.write(b, 0, n)
+                    if (n <= 0) continue
+                    out.write(b, 0, n)
+                    // تشخیص سکوت: بعد از حرف زدن، ۱.۵ ثانیه سکوت یعنی تمام شد
+                    val pcm = ByteBuffer.wrap(b, 0, n).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    var sum = 0L
+                    for (k in 0 until n / 2) sum += kotlin.math.abs(pcm.get(k).toInt())
+                    if (sum / (n / 2).coerceAtLeast(1) > 600) { spoke = true; quiet = 0 } else quiet++
+                    if (spoke && quiet > 15) break
+                    if (!spoke && quiet > 80) { cancelled = true; toast("صدایی نشنیدم"); break }
                     val s = out.size() / 32000
                     runOnUiThread { if (recording) input.hint = "در حال ضبط… $s ثانیه" }
                 }
@@ -320,7 +338,7 @@ class MainActivity : Activity() {
             if (!night) systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             addView(top); addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(bar)
         })
-        card(false).addView(label("سلام، من پاتریکم. میکروفون را بزن و حرف بزن، دوباره بزن تا ارسال شود. دکمه‌ی بالای صفحه نوع جواب را عوض می‌کند: صوتی یا متنی."))
+        card(false).addView(label("سلام، من پاتریکم. میکروفون را بزن و حرف بزن؛ وقتی ساکت شوی خودش ارسال می‌شود. دکمه‌ی بالای صفحه نوع جواب را عوض می‌کند: صوتی یا متنی."))
         WakeService.show = { t, mine -> runOnUiThread { card(mine).addView(label(t)); down() } }
     }
 
@@ -387,7 +405,7 @@ class MainActivity : Activity() {
         c.addView(t)
         thread {
             try {
-                val r = Net.media(this, "image", contentResolver.openInputStream(uri)!!.use { it.readBytes() }).getString("reply")
+                   val r = Net.media(this, "image", contentResolver.openInputStream(uri)!!.use { it.readBytes() }).getString("reply")
                 runOnUiThread { t.text = r; listenChip(c, r, false); down() }
             } catch (e: Exception) { runOnUiThread { t.text = "ارسال نشد: ${e.message}" } }
         }
