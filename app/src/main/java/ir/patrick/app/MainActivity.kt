@@ -33,11 +33,16 @@ class MainActivity : Activity() {
     private var player: MediaPlayer? = null
     private var playing: TextView? = null
 
-    private fun col(h: String) = Color.parseColor(h)
+    private val night get() = (resources.configuration.uiMode and 48) == 32
+    private val dark = mapOf("#0A1220" to "#262624", "#14213A" to "#30302E", "#1F4B73" to "#1A1A19")
+    private val light = mapOf("#0A1220" to "#FAF9F5", "#14213A" to "#FFFFFF", "#1F4B73" to "#EFECE3",
+        "#EAF2FF" to "#1F1E1D", "#9FB3CC" to "#6B6A65", "#7F93AD" to "#8A887F",
+        "#FFB454" to "#A8542F", "#5AD1E6" to "#1F6F8B")
+    private fun col(h: String) = Color.parseColor((if (night) dark else light)[h] ?: h)
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun shape(color: String, r: Int = 22) = GradientDrawable().apply { setColor(col(color)); cornerRadius = dp(r).toFloat() }
     private fun label(t: String, size: Float = 15f, color: String = "#EAF2FF") =
-        TextView(this).apply { text = t; textSize = size; setTextColor(col(color)); maxWidth = dp(290) }
+        TextView(this).apply { text = t; textSize = size; setTextColor(col(color)); maxWidth = dp(330); setLineSpacing(0f, 1.25f) }
     private fun circle(t: String, bg: String, f: () -> Unit) = label(t, 20f).apply {
         gravity = Gravity.CENTER; background = shape(bg, 24)
         layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)); setOnClickListener { f() }
@@ -51,7 +56,7 @@ class MainActivity : Activity() {
     private fun card(mine: Boolean): LinearLayout {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = shape(if (mine) "#1F4B73" else "#14213A")
+            if (mine) background = shape("#1F4B73")
         }
         list.addView(c, LinearLayout.LayoutParams(-2, -2).apply {
             gravity = if (mine) Gravity.START else Gravity.END; setMargins(dp(12), dp(5), dp(12), dp(5)) })
@@ -60,7 +65,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopPlay() {
-        player?.release(); player = null
+        player?.release(); player = null; WakeService.mute = false
         playing?.let { it.text = it.tag as String }; playing = null
     }
     private fun play(f: File, v: TextView) {
@@ -69,6 +74,7 @@ class MainActivity : Activity() {
         if (same) return
         try {
             player = MediaPlayer().apply { setDataSource(f.path); prepare(); setOnCompletionListener { stopPlay() }; start() }
+            WakeService.mute = true
             v.tag = v.text.toString(); v.text = "■  توقف"; playing = v
         } catch (e: Exception) { toast("صدا پخش نشد") }
     }
@@ -182,8 +188,8 @@ class MainActivity : Activity() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll = ScrollView(this).apply { addView(list) }
         input = EditText(this).apply {
-            hint = "پیام به پاتریک"; setTextColor(Color.WHITE); setHintTextColor(col("#7F93AD"))
-            background = shape("#14213A", 24); setPadding(dp(18), dp(12), dp(18), dp(12)); maxLines = 5
+            hint = "پیام به پاتریک"; setTextColor(col("#EAF2FF")); setHintTextColor(col("#7F93AD"))
+            background = null; setPadding(dp(12), dp(10), dp(12), dp(10)); maxLines = 5
         }
         action = circle("🎤", "#2A8FB5") {
             val q = input.text.toString().trim()
@@ -191,7 +197,7 @@ class MainActivity : Activity() {
             else if (q.isEmpty()) record()
             else { input.setText(""); sendText(q) }
         }
-        attach = circle("＋", "#14213A") {
+        attach = circle("＋", "#0A1220") {
             if (recording) { cancelled = true; recording = false }
             else startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1)
         }
@@ -210,19 +216,35 @@ class MainActivity : Activity() {
             addView(name, LinearLayout.LayoutParams(0, -2, 1f)); addView(wakeChip)
             addView(label("⚙", 24f, "#9FB3CC").apply { setPadding(dp(16), 0, dp(6), 0); setOnClickListener { settings() } })
         }
+        val talk = circle("🎧", "#0A1220") { talk() }
+        val buttons = LinearLayout(this).apply {
+            addView(attach); addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(talk, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(8) }); addView(action)
+        }
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = shape("#14213A", 28); elevation = dp(4).toFloat()
+            setPadding(dp(10), dp(6), dp(10), dp(10)); addView(input); addView(buttons)
+        }
         val bar = LinearLayout(this).apply {
-            gravity = Gravity.BOTTOM; setPadding(dp(8), dp(8), dp(8), dp(8))
-            addView(attach)
-            addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(6), 0, dp(6), 0) })
-            addView(action)
+            setPadding(dp(10), dp(6), dp(10), dp(10)); addView(composer, LinearLayout.LayoutParams(-1, -2))
         }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_RTL
             fitsSystemWindows = true; setBackgroundColor(col("#0A1220"))
+            if (!night) systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             addView(top); addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(bar)
         })
         card(false).addView(label("سلام، من پاتریکم. بنویس یا دکمهٔ میکروفون را بزن و حرف بزن."))
         WakeService.show = { t, mine -> runOnUiThread { card(mine).addView(label(t)); down() } }
+    }
+
+    private fun talk() {
+        if (!allowed()) return
+        stopPlay()
+        val stop = WakeService.talking
+        startForegroundService(Intent(this, WakeService::class.java).setAction(if (stop) "end" else "talk"))
+        wakeLabel(true)
+        toast(if (stop) "گفتگو بعد از این نوبت تمام می‌شود" else "بعد از بوق حرف بزن")
     }
 
     private fun wakeLabel(on: Boolean) { wakeChip.text = if (on) "● بیدارباش" else "○ بیدارباش" }
