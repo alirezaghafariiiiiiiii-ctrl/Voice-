@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 
 object Net {
     fun prefs(c: Context) = c.getSharedPreferences("p", Context.MODE_PRIVATE)
@@ -23,6 +24,21 @@ object Net {
 
     fun media(c: Context, kind: String, data: ByteArray) =
         JSONObject(post(c, "/media?kind=$kind", data).inputStream.bufferedReader().readText())
+
+    fun chat(c: Context, q: String): String =
+        JSONObject(post(c, "/chat", text(q)).inputStream.bufferedReader().readText()).getString("reply")
+
+    class Voice(val transcript: String, val audio: ByteArray?, val reply: String)
+
+    fun voiceChat(c: Context, wav: ByteArray, speak: Boolean): Voice {
+        val h = post(c, "/voice-chat?reply=" + (if (speak) "voice" else "text"), wav)
+        if (speak) {
+            val t = URLDecoder.decode(h.getHeaderField("X-Transcript") ?: "", "UTF-8")
+            return Voice(t, h.inputStream.readBytes(), "")
+        }
+        val j = JSONObject(h.inputStream.bufferedReader().readText())
+        return Voice(j.optString("transcript"), null, j.optString("reply"))
+    }
 
     fun stream(c: Context, q: String, on: (String) -> Unit): String {
         var last = ""
