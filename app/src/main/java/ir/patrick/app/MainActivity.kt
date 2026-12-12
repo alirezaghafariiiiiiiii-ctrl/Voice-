@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var attach: TextView
     private lateinit var state: TextView
     private lateinit var wakeChip: TextView
+    private lateinit var modeChip: TextView
     @Volatile private var recording = false
     @Volatile private var cancelled = false
     private var player: MediaPlayer? = null
@@ -38,6 +39,10 @@ class MainActivity : Activity() {
     private var speech: SpeechRecognizer? = null
     private var listening = false
     private var resumeWake = false
+
+    private var voiceReply: Boolean
+        get() = Net.prefs(this).getBoolean("voiceReply", true)
+        set(v) { Net.prefs(this).edit().putBoolean("voiceReply", v).apply() }
 
     private val night get() = (resources.configuration.uiMode and 48) == 32
     private val dark = mapOf("#0A1220" to "#262624", "#14213A" to "#30302E", "#1F4B73" to "#1A1A19")
@@ -112,26 +117,38 @@ class MainActivity : Activity() {
         c.addView(t)
         thread {
             try {
-                val r = Net.stream(this, q) { p -> runOnUiThread { t.text = p; down() } }
-                runOnUiThread { listenChip(c, r, spoken || Net.prefs(this).getBoolean("auto", false)); down() }
+                val r = Net.chat(this, q)
+                runOnUiThread { t.text = r; listenChip(c, r, spoken || Net.prefs(this).getBoolean("auto", false)); down() }
             } catch (e: Exception) { runOnUiThread { t.text = "ارتباط برقرار نشد: ${e.message}" } }
         }
     }
 
     private fun sendVoice(file: File) {
+        val speak = voiceReply
         val mine = card(true)
         mine.addView(chip("▶  پیام صوتی") { play(file, it) })
-        val heard = label("در حال شنیدن…", 13f, "#9FB3CC")
+        val heard = label("در حال شنیدن…", 15f)
         mine.addView(heard)
         val c = card(false)
-        val t = label("در حال فکر کردن…")
+        val t = label(if (speak) "در حال ساختن صدا…" else "در حال فکر کردن…", 13f, "#9FB3CC")
         c.addView(t)
         thread {
             try {
-                val r = Net.media(this, "voice", file.readBytes())
+                val r = Net.voiceChat(this, file.readBytes(), speak)
                 runOnUiThread {
-                    heard.text = r.optString("transcript"); t.text = r.getString("reply")
-                    listenChip(c, r.getString("reply"), true); down()
+                    heard.text = r.transcript.ifBlank { "(صدایی شنیده نشد)" }
+                    val a = r.audio
+                    if (a != null) {
+                        val out = File(cacheDir, "a${System.nanoTime()}.mp3")
+                        out.writeBytes(a)
+                        c.removeView(t)
+                        val v = chip("▶  ویس پاتریک") { play(out, it) }
+                        c.addView(v)
+                        if (!recording) play(out, v)
+                    } else {
+                        t.text = r.reply; t.textSize = 15f; t.setTextColor(col("#EAF2FF"))
+                    }
+                    down()
                 }
             } catch (e: Exception) { runOnUiThread { heard.text = "ارسال شد"; t.text = "پاسخی نیامد: ${e.message}" } }
         }
@@ -236,6 +253,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun modeLabel() { modeChip.text = if (voiceReply) "🔊 صوتی" else "💬 متنی" }
+
+    private fun toggleMode() {
+        voiceReply = !voiceReply
+        modeLabel()
+        toast(if (voiceReply) "حالت صوتی: پاتریک فقط با صدا جواب می‌دهد" else "حالت متنی: پاتریک فقط با متن جواب می‌دهد")
+    }
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         window.statusBarColor = col("#0A1220"); window.navigationBarColor = col("#0A1220")
@@ -249,7 +274,7 @@ class MainActivity : Activity() {
             val q = input.text.toString().trim()
             if (recording) recording = false
             else if (listening) speech?.stopListening()
-            else if (q.isEmpty()) dictate()
+            else if (q.isEmpty()) record()
             else { input.setText(""); sendText(q) }
         }
         attach = circle("＋", "#0A1220") {
@@ -257,7 +282,6 @@ class MainActivity : Activity() {
             else if (listening) { speech?.cancel(); endListening() }
             else startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1)
         }
-        // نگه داشتن میکروفون: ارسال فایل صوتی (پشتیبان)
         action.setOnLongClickListener { if (!recording && !listening && input.text.isBlank()) record(); true }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -269,9 +293,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL; addView(label("پاتریک", 22f, "#5AD1E6")); addView(state)
         }
         wakeChip = chip("") { toggle() }
+        modeChip = chip("") { toggleMode() }
+        modeLabel()
         val top = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), dp(10), dp(12), dp(10))
-            addView(name, LinearLayout.LayoutParams(0, -2, 1f)); addView(wakeChip)
+            addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(modeChip); addView(View(this@MainActivity), LinearLayout.LayoutParams(dp(8), 1))
+            addView(wakeChip)
             addView(label("⚙", 24f, "#9FB3CC").apply { setPadding(dp(16), 0, dp(6), 0); setOnClickListener { settings() } })
         }
         val talk = circle("🎧", "#0A1220") { talk() }
@@ -292,7 +320,7 @@ class MainActivity : Activity() {
             if (!night) systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             addView(top); addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(bar)
         })
-        card(false).addView(label("سلام، من پاتریکم. بنویس، یا میکروفون را بزن و حرف بزن. برای فرستادن خودِ صدا، میکروفون را نگه دار."))
+        card(false).addView(label("سلام، من پاتریکم. میکروفون را بزن و حرف بزن، دوباره بزن تا ارسال شود. دکمه‌ی بالای صفحه نوع جواب را عوض می‌کند: صوتی یا متنی."))
         WakeService.show = { t, mine -> runOnUiThread { card(mine).addView(label(t)); down() } }
     }
 
