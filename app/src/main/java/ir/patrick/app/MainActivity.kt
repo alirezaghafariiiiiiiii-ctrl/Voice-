@@ -9,6 +9,9 @@ import android.media.*
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.*
@@ -32,6 +35,9 @@ class MainActivity : Activity() {
     @Volatile private var cancelled = false
     private var player: MediaPlayer? = null
     private var playing: TextView? = null
+    private var speech: SpeechRecognizer? = null
+    private var listening = false
+    private var resumeWake = false
 
     private val night get() = (resources.configuration.uiMode and 48) == 32
     private val dark = mapOf("#0A1220" to "#262624", "#14213A" to "#30302E", "#1F4B73" to "#1A1A19")
@@ -99,7 +105,7 @@ class MainActivity : Activity() {
         if (auto) v.performClick()
     }
 
-    private fun sendText(q: String) {
+    private fun sendText(q: String, spoken: Boolean = false) {
         card(true).addView(label(q))
         val c = card(false)
         val t = label("در حال فکر کردن…")
@@ -107,7 +113,7 @@ class MainActivity : Activity() {
         thread {
             try {
                 val r = Net.stream(this, q) { p -> runOnUiThread { t.text = p; down() } }
-                runOnUiThread { listenChip(c, r, Net.prefs(this).getBoolean("auto", false)); down() }
+                runOnUiThread { listenChip(c, r, spoken || Net.prefs(this).getBoolean("auto", false)); down() }
             } catch (e: Exception) { runOnUiThread { t.text = "ارتباط برقرار نشد: ${e.message}" } }
         }
     }
@@ -148,8 +154,56 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        action.text = if (recording) "■" else if (input.text.isBlank()) "🎤" else "↑"
-        attach.text = if (recording) "✕" else "＋"
+        action.text = if (recording || listening) "■" else if (input.text.isBlank()) "🎤" else "↑"
+        attach.text = if (recording || listening) "✕" else "＋"
+    }
+
+    private fun endListening() {
+        if (!listening) return
+        listening = false; input.isEnabled = true; input.hint = "پیام به پاتریک"; refresh()
+        if (resumeWake && !isDestroyed) startForegroundService(Intent(this, WakeService::class.java))
+    }
+
+    private fun dictate() {
+        if (!allowed()) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("تشخیص گفتار گوشی در دسترس نیست؛ صدا ضبط می‌شود")
+            record(); return
+        }
+        stopPlay()
+        resumeWake = WakeService.running
+        if (resumeWake) stopService(Intent(this, WakeService::class.java))
+        speech?.destroy()
+        speech = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle?) {
+                    val q = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    endListening()
+                    if (!q.isNullOrBlank()) sendText(q, true)
+                }
+                override fun onError(error: Int) {
+                    if (!listening) return
+                    endListening()
+                    toast("متوجه نشدم (کد $error). دوباره بزن، یا میکروفون را نگه دار تا صدا ارسال شود")
+                }
+                override fun onPartialResults(partial: Bundle?) {
+                    partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        ?.let { if (it.isNotBlank()) input.hint = it }
+                }
+                override fun onReadyForSpeech(params: Bundle?) { input.hint = "گوش می‌دهم…" }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+        listening = true; input.isEnabled = false; refresh()
+        speech?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "fa-IR")
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
     }
 
     private fun record() {
@@ -194,13 +248,17 @@ class MainActivity : Activity() {
         action = circle("🎤", "#2A8FB5") {
             val q = input.text.toString().trim()
             if (recording) recording = false
-            else if (q.isEmpty()) record()
+            else if (listening) speech?.stopListening()
+            else if (q.isEmpty()) dictate()
             else { input.setText(""); sendText(q) }
         }
         attach = circle("＋", "#0A1220") {
             if (recording) { cancelled = true; recording = false }
+            else if (listening) { speech?.cancel(); endListening() }
             else startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1)
         }
+        // نگه داشتن میکروفون: ارسال فایل صوتی (پشتیبان)
+        action.setOnLongClickListener { if (!recording && !listening && input.text.isBlank()) record(); true }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -234,12 +292,12 @@ class MainActivity : Activity() {
             if (!night) systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             addView(top); addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(bar)
         })
-        card(false).addView(label("سلام، من پاتریکم. بنویس یا دکمهٔ میکروفون را بزن و حرف بزن."))
+        card(false).addView(label("سلام، من پاتریکم. بنویس، یا میکروفون را بزن و حرف بزن. برای فرستادن خودِ صدا، میکروفون را نگه دار."))
         WakeService.show = { t, mine -> runOnUiThread { card(mine).addView(label(t)); down() } }
     }
 
     private fun talk() {
-        if (!allowed()) return
+        if (recording || listening || !allowed()) return
         stopPlay()
         val stop = WakeService.talking
         startForegroundService(Intent(this, WakeService::class.java).setAction(if (stop) "end" else "talk"))
@@ -262,7 +320,9 @@ class MainActivity : Activity() {
 
     override fun onResume() { super.onResume(); health(); wakeLabel(WakeService.running) }
 
-    override fun onDestroy() { cancelled = true; recording = false; stopPlay(); super.onDestroy() }
+    override fun onDestroy() { cancelled = true; recording = false; stopPlay()
+        speech?.destroy(); speech = null
+        super.onDestroy() }
 
     private fun toggle() {
         val i = Intent(this, WakeService::class.java)
