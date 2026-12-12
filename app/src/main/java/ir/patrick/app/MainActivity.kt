@@ -5,74 +5,132 @@ import android.app.*
 import android.content.*
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.*
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.*
 import android.widget.*
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private lateinit var list: LinearLayout
     private lateinit var scroll: ScrollView
-    private val cyan = Color.parseColor("#48D7F0")
+    private lateinit var input: EditText
+    private lateinit var action: TextView
+    private lateinit var attach: TextView
+    private lateinit var state: TextView
+    private lateinit var wakeChip: TextView
+    @Volatile private var recording = false
+    @Volatile private var cancelled = false
+    private var player: MediaPlayer? = null
+    private var playing: TextView? = null
 
-    private fun row(vararg v: View) = LinearLayout(this).apply { v.forEach { addView(it) } }
-    private fun btn(t: String, f: () -> Unit) = Button(this).apply {
-        text = t; setTextColor(cyan); setBackgroundColor(Color.TRANSPARENT); setOnClickListener { f() }
+    private fun col(h: String) = Color.parseColor(h)
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun shape(color: String, r: Int = 22) = GradientDrawable().apply { setColor(col(color)); cornerRadius = dp(r).toFloat() }
+    private fun label(t: String, size: Float = 15f, color: String = "#EAF2FF") =
+        TextView(this).apply { text = t; textSize = size; setTextColor(col(color)); maxWidth = dp(290) }
+    private fun circle(t: String, bg: String, f: () -> Unit) = label(t, 20f).apply {
+        gravity = Gravity.CENTER; background = shape(bg, 24)
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)); setOnClickListener { f() }
     }
-
-    private fun bubble(t: String, mine: Boolean): TextView {
-        val v = TextView(this).apply {
-            text = t; textSize = 16f; setTextColor(Color.parseColor("#E6F4FF")); setPadding(32, 22, 32, 22)
-            background = GradientDrawable().apply {
-                cornerRadius = 36f
-                setColor(Color.parseColor(if (mine) "#1B3A5C" else "#0F1E33"))
-                if (!mine) setStroke(2, cyan)
-            }
-        }
-        if (!mine) v.setOnClickListener { speak(v.text.toString()) }
-        list.addView(v, LinearLayout.LayoutParams(-2, -2).apply {
-            gravity = if (mine) Gravity.START else Gravity.END; setMargins(24, 10, 24, 10) })
-        down()
-        return v
+    private fun chip(t: String, f: (TextView) -> Unit) = label(t, 14f, "#FFB454").apply {
+        setPadding(dp(4), dp(8), dp(4), dp(4)); setOnClickListener { f(this) }
     }
     private fun down() = scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-    private fun speak(t: String) = thread { try { Net.speak(this, t) } catch (e: Exception) { toast("صدا پخش نشد") } }
     private fun toast(t: String) = runOnUiThread { Toast.makeText(this, t, Toast.LENGTH_LONG).show() }
 
-    override fun onCreate(s: Bundle?) {
-        super.onCreate(s)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll = ScrollView(this).apply { addView(list) }
-        val input = EditText(this).apply { hint = "پیام به پاتریک"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY) }
-        val send = btn("ارسال") {
-            val q = input.text.toString().trim()
-            if (q.isNotEmpty()) {
-                input.setText(""); bubble(q, true)
-                val a = bubble("…", false)
+    private fun card(mine: Boolean): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = shape(if (mine) "#1F4B73" else "#14213A")
+        }
+        list.addView(c, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = if (mine) Gravity.START else Gravity.END; setMargins(dp(12), dp(5), dp(12), dp(5)) })
+        down()
+        return c
+    }
+
+    private fun stopPlay() {
+        player?.release(); player = null
+        playing?.let { it.text = it.tag as String }; playing = null
+    }
+    private fun play(f: File, v: TextView) {
+        val same = playing == v
+        stopPlay()
+        if (same) return
+        try {
+            player = MediaPlayer().apply { setDataSource(f.path); prepare(); setOnCompletionListener { stopPlay() }; start() }
+            v.tag = v.text.toString(); v.text = "■  توقف"; playing = v
+        } catch (e: Exception) { toast("صدا پخش نشد") }
+    }
+
+    private fun listenChip(c: LinearLayout, text: String, auto: Boolean) {
+        var file: File? = null
+        var busy = false
+        val v = chip("🔊  گوش کن") { v ->
+            val f = file
+            if (f != null) play(f, v) else if (!busy) {
+                busy = true; v.text = "در حال ساختن صدا…"
                 thread {
                     try {
-                        val r = Net.stream(this, q) { p -> runOnUiThread { a.text = p; down() } }
-                        if (Net.prefs(this).getBoolean("auto", false)) speak(r)
-                    } catch (e: Exception) { runOnUiThread { a.text = "ارتباط برقرار نشد: ${e.message}" } }
+                        val out = File(cacheDir, "a${System.nanoTime()}.mp3")
+                        out.writeBytes(Net.post(this, "/tts", Net.text(text)).inputStream.readBytes())
+                        runOnUiThread { file = out; v.text = "▶  ویس پاتریک"; if (!recording) play(out, v) }
+                    } catch (e: Exception) { runOnUiThread { busy = false; v.text = "🔊  دوباره امتحان کن" } }
                 }
             }
         }
-        val top = row(btn("تنظیمات") { settings() }, btn("بیدارباش روشن/خاموش") { toggle() })
-        val tools = row(
-            btn("🎤 بگو") { if (allowed()) startForegroundService(Intent(this, WakeService::class.java).setAction("listen")) },
-            btn("عکس / صدا") {
-                startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*")
-                    .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "audio/*")), 1)
-            })
-        val bar = row().apply { addView(input, LinearLayout.LayoutParams(0, -2, 1f)); addView(send) }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_RTL
-            fitsSystemWindows = true; setBackgroundColor(Color.parseColor("#060D19"))
-            addView(top); addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(tools); addView(bar)
-        })
-        WakeService.show = { t, mine -> runOnUiThread { bubble(t, mine) } }
+        c.addView(v)
+        if (auto) v.performClick()
+    }
+
+    private fun sendText(q: String) {
+        card(true).addView(label(q))
+        val c = card(false)
+        val t = label("در حال فکر کردن…")
+        c.addView(t)
+        thread {
+            try {
+                val r = Net.stream(this, q) { p -> runOnUiThread { t.text = p; down() } }
+                runOnUiThread { listenChip(c, r, Net.prefs(this).getBoolean("auto", false)); down() }
+            } catch (e: Exception) { runOnUiThread { t.text = "ارتباط برقرار نشد: ${e.message}" } }
+        }
+    }
+
+    private fun sendVoice(file: File) {
+        val mine = card(true)
+        mine.addView(chip("▶  پیام صوتی") { play(file, it) })
+        val heard = label("در حال شنیدن…", 13f, "#9FB3CC")
+        mine.addView(heard)
+        val c = card(false)
+        val t = label("در حال فکر کردن…")
+        c.addView(t)
+        thread {
+            try {
+                val r = Net.media(this, "voice", file.readBytes())
+                runOnUiThread {
+                    heard.text = r.optString("transcript"); t.text = r.getString("reply")
+                    listenChip(c, r.getString("reply"), true); down()
+                }
+            } catch (e: Exception) { runOnUiThread { heard.text = "ارسال شد"; t.text = "پاسخی نیامد: ${e.message}" } }
+        }
+    }
+
+    private fun wav(pcm: ByteArray): ByteArray {
+        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        h.put("RIFF".toByteArray()).putInt(36 + pcm.size).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(pcm.size)
+        return h.array() + pcm
     }
 
     private fun allowed(): Boolean {
@@ -83,11 +141,112 @@ class MainActivity : Activity() {
         return false
     }
 
+    private fun refresh() {
+        action.text = if (recording) "■" else if (input.text.isBlank()) "🎤" else "↑"
+        attach.text = if (recording) "✕" else "＋"
+    }
+
+    private fun record() {
+        if (!allowed()) return
+        stopPlay()
+        val wasWake = WakeService.running
+        if (wasWake) stopService(Intent(this, WakeService::class.java))
+        recording = true; cancelled = false; input.isEnabled = false; refresh()
+        thread {
+            val out = ByteArrayOutputStream()
+            try {
+                val rec = AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
+                val b = ByteArray(3200)
+                rec.startRecording()
+                while (recording && out.size() < 32000 * 60) {
+                    val n = rec.read(b, 0, b.size)
+                    if (n > 0) out.write(b, 0, n)
+                    val s = out.size() / 32000
+                    runOnUiThread { if (recording) input.hint = "در حال ضبط… $s ثانیه" }
+                }
+                rec.release()
+            } catch (e: Exception) { toast("خطای میکروفون") }
+            runOnUiThread {
+                recording = false; input.isEnabled = true; input.hint = "پیام به پاتریک"; refresh()
+                if (wasWake && !isDestroyed) startForegroundService(Intent(this, WakeService::class.java))
+                if (!cancelled && out.size() > 16000)
+                    sendVoice(File(cacheDir, "v${System.nanoTime()}.wav").apply { writeBytes(wav(out.toByteArray())) })
+            }
+        }
+    }
+
+    override fun onCreate(s: Bundle?) {
+        super.onCreate(s)
+        window.statusBarColor = col("#0A1220"); window.navigationBarColor = col("#0A1220")
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll = ScrollView(this).apply { addView(list) }
+        input = EditText(this).apply {
+            hint = "پیام به پاتریک"; setTextColor(Color.WHITE); setHintTextColor(col("#7F93AD"))
+            background = shape("#14213A", 24); setPadding(dp(18), dp(12), dp(18), dp(12)); maxLines = 5
+        }
+        action = circle("🎤", "#2A8FB5") {
+            val q = input.text.toString().trim()
+            if (recording) recording = false
+            else if (q.isEmpty()) record()
+            else { input.setText(""); sendText(q) }
+        }
+        attach = circle("＋", "#14213A") {
+            if (recording) { cancelled = true; recording = false }
+            else startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1)
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = refresh()
+        })
+        state = label("", 12f, "#9FB3CC")
+        val name = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; addView(label("پاتریک", 22f, "#5AD1E6")); addView(state)
+        }
+        wakeChip = chip("") { toggle() }
+        val top = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), dp(10), dp(12), dp(10))
+            addView(name, LinearLayout.LayoutParams(0, -2, 1f)); addView(wakeChip)
+            addView(label("⚙", 24f, "#9FB3CC").apply { setPadding(dp(16), 0, dp(6), 0); setOnClickListener { settings() } })
+        }
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.BOTTOM; setPadding(dp(8), dp(8), dp(8), dp(8))
+            addView(attach)
+            addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(6), 0, dp(6), 0) })
+            addView(action)
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_RTL
+            fitsSystemWindows = true; setBackgroundColor(col("#0A1220"))
+            addView(top); addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(bar)
+        })
+        card(false).addView(label("سلام، من پاتریکم. بنویس یا دکمهٔ میکروفون را بزن و حرف بزن."))
+        WakeService.show = { t, mine -> runOnUiThread { card(mine).addView(label(t)); down() } }
+    }
+
+    private fun wakeLabel(on: Boolean) { wakeChip.text = if (on) "● بیدارباش" else "○ بیدارباش" }
+
+    private fun health() {
+        state.text = "در حال اتصال…"
+        thread {
+            val ok = try {
+                val base = Net.prefs(this).getString("url", "http://127.0.0.1:8080")!!.trimEnd('/')
+                URL("$base/health").readText().contains("ok")
+            } catch (e: Exception) { false }
+            runOnUiThread { state.text = if (ok) "آنلاین" else "سرور در دسترس نیست" }
+        }
+    }
+
+    override fun onResume() { super.onResume(); health(); wakeLabel(WakeService.running) }
+
+    override fun onDestroy() { cancelled = true; recording = false; stopPlay(); super.onDestroy() }
+
     private fun toggle() {
         val i = Intent(this, WakeService::class.java)
-        if (WakeService.running) { stopService(i); toast("خاموش شد"); return }
+        if (WakeService.running) { stopService(i); wakeLabel(false); return }
         if (!allowed()) return
-        startForegroundService(i); toast("روشن شد")
+        startForegroundService(i); wakeLabel(true)
         if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
     }
@@ -98,23 +257,29 @@ class MainActivity : Activity() {
         val url = field("url", "http://127.0.0.1:8080", "آدرس سرور")
         val token = field("token", "", "APP_SECRET_TOKEN").apply { inputType = 129 }
         val wake = field("wake", "پاتریک,پاتریس,پتریک,باتریک", "کلمات بیدارباش")
-        val auto = CheckBox(this).apply { text = "پخش خودکار جواب"; isChecked = p.getBoolean("auto", false) }
-        val box = row(url, token, wake, auto).apply { orientation = LinearLayout.VERTICAL }
+        val auto = CheckBox(this).apply { text = "پخش خودکار ویس برای پیام متنی"; isChecked = p.getBoolean("auto", false) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0)
+            addView(url); addView(token); addView(wake); addView(auto)
+        }
         AlertDialog.Builder(this).setTitle("تنظیمات").setView(box).setPositiveButton("ذخیره") { _, _ ->
             p.edit().putString("url", url.text.toString().trim()).putString("token", token.text.toString().trim())
                 .putString("wake", wake.text.toString()).putBoolean("auto", auto.isChecked).apply()
+            health()
         }.show()
     }
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val uri = data?.data ?: return
-        val kind = if (contentResolver.getType(uri)?.startsWith("audio") == true) "voice" else "image"
-        bubble("فایل ارسال شد", true)
-        val a = bubble("…", false)
+        card(true).addView(ImageView(this).apply { adjustViewBounds = true; maxWidth = dp(220); maxHeight = dp(260); setImageURI(uri) })
+        val c = card(false)
+        val t = label("در حال دیدن تصویر…")
+        c.addView(t)
         thread {
-            val t = try { Net.media(this, kind, contentResolver.openInputStream(uri)!!.use { it.readBytes() }).getString("reply") }
-                    catch (e: Exception) { "ارسال نشد: ${e.message}" }
-            runOnUiThread { a.text = t; down() }
+            try {
+                val r = Net.media(this, "image", contentResolver.openInputStream(uri)!!.use { it.readBytes() }).getString("reply")
+                runOnUiThread { t.text = r; listenChip(c, r, false); down() }
+            } catch (e: Exception) { runOnUiThread { t.text = "ارسال نشد: ${e.message}" } }
         }
     }
 }
