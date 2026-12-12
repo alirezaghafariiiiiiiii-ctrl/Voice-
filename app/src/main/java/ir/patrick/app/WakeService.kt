@@ -17,9 +17,12 @@ import java.util.zip.ZipInputStream
 class WakeService : Service() {
     companion object {
         @Volatile var running = false
+        @Volatile var talking = false
+        @Volatile var mute = false
         var show: ((String, Boolean) -> Unit)? = null
     }
     @Volatile private var force = false
+    @Volatile private var end = false
     private var worker: Thread? = null
     private var lock: PowerManager.WakeLock? = null
 
@@ -33,7 +36,8 @@ class WakeService : Service() {
     private fun status(t: String) = getSystemService(NotificationManager::class.java).notify(1, note(t))
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
-        if (i?.action == "listen") force = true
+        if (i?.action == "talk") { end = false; force = true }
+        if (i?.action == "end") end = true
         if (worker != null) return START_NOT_STICKY
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel("w", "پاتریک", NotificationManager.IMPORTANCE_LOW))
@@ -78,6 +82,7 @@ class WakeService : Service() {
         while (running) {
             val n = rec.read(buf, 0, buf.size)
             if (n <= 0) continue
+            if (mute && !force) { kr.reset(); continue }
             var hit = force
             if (!hit) {
                 val j = JSONObject(if (kr.acceptWaveForm(buf, n)) kr.result else kr.partialResult)
@@ -87,29 +92,45 @@ class WakeService : Service() {
             }
             if (!hit) continue
             force = false
-            ToneGenerator(AudioManager.STREAM_MUSIC, 80).apply {
-                startTone(ToneGenerator.TONE_PROP_BEEP); Thread.sleep(250); release() }
-            status("بفرما…")
-            val wav = record(rec)
-            rec.stop()
-            if (wav != null) try {
-                status("در حال فکر کردن…")
-                val r = Net.media(this, "voice", wav)
-                show?.invoke(r.optString("transcript"), true)
-                show?.invoke(r.getString("reply"), false)
-                Net.speak(this, r.getString("reply"))
-            } catch (e: Exception) { show?.invoke("ارتباط برقرار نشد: ${e.message}", false) }
-            kr.reset()
-            if (running) { rec.startRecording(); status("گوش‌به‌زنگم؛ بگو «پاتریک»") }
+            talking = true
+            beep()
+            // گفتگوی پیوسته: گوش دادن، جواب، دوباره گوش دادن
+            while (running && !end) {
+                status("بفرما، گوش می‌دم")
+                val wav = record(rec) ?: break
+                if (end) break
+                rec.stop() // تا وقتی پاتریک حرف می‌زند میکروفون خاموش است
+                var again = false
+                try {
+                    status("در حال فکر کردن…")
+                    val r = Net.media(this, "voice", wav)
+                    val said = r.optString("transcript")
+                    show?.invoke(said, true)
+                    show?.invoke(r.getString("reply"), false)
+                    status("پاتریک در حال صحبت…")
+                    Net.speak(this, r.getString("reply"))
+                    again = !said.contains("خداحافظ")
+                } catch (e: Exception) { show?.invoke("ارتباط برقرار نشد: ${e.message}", false) }
+                if (!running) break
+                rec.startRecording()
+                if (!again) break
+                beep()
+            }
+            talking = false; end = false; kr.reset()
+            if (running) status("گوش‌به‌زنگم؛ بگو «پاتریک»")
         }
         rec.release(); kr.close(); m.close()
+    }
+
+    private fun beep() = ToneGenerator(AudioManager.STREAM_MUSIC, 80).run {
+        startTone(ToneGenerator.TONE_PROP_BEEP); Thread.sleep(250); release()
     }
 
     private fun record(rec: AudioRecord): ByteArray? {
         val out = ByteArrayOutputStream()
         val b = ShortArray(1600)
         var spoke = false; var quiet = 0; var total = 0
-        while (running && total < 120) {
+        while (running && !end && total < 120) {
             val n = rec.read(b, 0, b.size)
             if (n <= 0) continue
             val level = (0 until n).sumOf { kotlin.math.abs(b[it].toInt()) } / n
@@ -130,7 +151,7 @@ class WakeService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
+        running = false; talking = false
         lock?.release()
         super.onDestroy()
     }
