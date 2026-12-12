@@ -40,6 +40,12 @@ object Net {
         return Voice(j.optString("transcript"), null, j.optString("reply"))
     }
 
+    // فقط تبدیل ویس به متن؛ اگر یادآور بود، جوابش هم برمی‌گردد
+    fun stt(c: Context, wav: ByteArray): Pair<String, String> {
+        val j = JSONObject(post(c, "/voice-chat?reply=stt", wav).inputStream.bufferedReader().readText())
+        return Pair(j.optString("transcript"), j.optString("reply"))
+    }
+
     @Synchronized
     fun playBytes(c: Context, data: ByteArray) {
         val f = File(c.cacheDir, "tts.mp3")
