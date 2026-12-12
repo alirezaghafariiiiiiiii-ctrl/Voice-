@@ -40,6 +40,16 @@ object Net {
         return Voice(j.optString("transcript"), null, j.optString("reply"))
     }
 
+    @Synchronized
+    fun playBytes(c: Context, data: ByteArray) {
+        val f = File(c.cacheDir, "tts.mp3")
+        f.writeBytes(data)
+        val p = MediaPlayer()
+        p.setDataSource(f.path); p.prepare(); p.start()
+        Thread.sleep(p.duration + 300L)
+        p.release()
+    }
+
     fun stream(c: Context, q: String, on: (String) -> Unit): String {
         var last = ""
         post(c, "/chat/stream", text(q)).inputStream.bufferedReader().forEachLine {
