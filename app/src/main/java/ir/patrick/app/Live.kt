@@ -127,8 +127,8 @@ class Live(
                     still++
                     type(b, n)
                     if (loud) quiet = 0 else quiet++
-                    // ۱.۵ ثانیه سکوت، یا ۱.۵ ثانیه بدون کلمه‌ی تازه (وقتی محیط شلوغ است): بفرست
-                    if (quiet >= 15 || (heard.isNotEmpty() && still >= 15)) break
+                    // ۱ ثانیه سکوت، یا ۱.۲ ثانیه بدون کلمه‌ی تازه (وقتی محیط شلوغ است): بفرست
+                    if (quiet >= 10 || (heard.isNotEmpty() && still >= 12)) break
                 }
             }
         } finally { rec.release(); kr?.close() }
@@ -180,7 +180,8 @@ class Live(
         }
         var done = 0
         fun say(part: String) {
-            val clean = part.replace(Regex("[*_#`]"), "").trim()
+            // ویرگول‌ها حذف می‌شوند تا صدا وسط جمله مکث نکند
+            val clean = part.replace(Regex("[*_#`]"), "").replace(Regex("[،,؛;]"), " ").trim()
             if (clean.none { it.isLetterOrDigit() }) return
             queue.put(tts.submit(Callable<File?> {
                 if (!alive(me)) null else File.createTempFile("live", ".mp3", app.cacheDir).apply {
