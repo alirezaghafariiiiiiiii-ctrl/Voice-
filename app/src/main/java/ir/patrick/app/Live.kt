@@ -95,6 +95,8 @@ class Live(
         var spoke = false; var quiet = 0; var waited = 0
         var kr: Recognizer? = null
         var sentences = ""
+        var heard = ""
+        var still = 0 // چند دهم ثانیه است که کلمه‌ی تازه‌ای نیامده
         // کلمه‌ها را همزمان با حرف زدن نشان بده
         fun type(data: ByteArray, len: Int) {
             val m = model ?: return
@@ -104,7 +106,7 @@ class Live(
             val now = j.optString(if (done) "text" else "partial")
             if (done) sentences = "$sentences $now".trim()
             val all = if (done) sentences else "$sentences $now".trim()
-            if (all.isNotBlank()) preview(me, all)
+            if (all.isNotBlank() && all != heard) { heard = all; still = 0; preview(me, all) }
         }
         try {
             rec.startRecording()
@@ -122,8 +124,11 @@ class Live(
                     else if (++waited > 300) return null // ۳۰ ثانیه سکوت: خاموش شو
                 } else {
                     out.write(b, 0, n)
+                    still++
                     type(b, n)
-                    if (loud) quiet = 0 else if (++quiet >= 15) break // ۱.۵ ثانیه سکوت: بفرست
+                    if (loud) quiet = 0 else quiet++
+                    // ۱.۵ ثانیه سکوت، یا ۱.۵ ثانیه بدون کلمه‌ی تازه (وقتی محیط شلوغ است): بفرست
+                    if (quiet >= 15 || (heard.isNotEmpty() && still >= 15)) break
                 }
             }
         } finally { rec.release(); kr?.close() }
