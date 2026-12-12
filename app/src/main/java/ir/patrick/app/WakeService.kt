@@ -103,12 +103,15 @@ class WakeService : Service() {
                 var again = false
                 try {
                     status("در حال فکر کردن…")
-                    val r = Net.media(this, "voice", wav)
-                    val said = r.optString("transcript")
+                    val speak = Net.prefs(this).getBoolean("voiceReply", true)
+                    val r = Net.voiceChat(this, wav, speak)
+                    val said = r.transcript
                     show?.invoke(said, true)
-                    show?.invoke(r.getString("reply"), false)
-                    status("پاتریک در حال صحبت…")
-                    Net.speak(this, r.getString("reply"))
+                    val a = r.audio
+                    if (a != null) {
+                        status("پاتریک در حال صحبت…")
+                        Net.playBytes(this, a)
+                    } else show?.invoke(r.reply, false)
                     again = !said.contains("خداحافظ")
                 } catch (e: Exception) { show?.invoke("ارتباط برقرار نشد: ${e.message}", false) }
                 if (!running) break
