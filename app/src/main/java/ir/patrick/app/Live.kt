@@ -28,6 +28,10 @@ class Live(
     @Volatile var on = false
         private set
     @Volatile private var turn = 0
+    @Volatile private var skip = false
+
+    // قطع کردن حرف پاتریک و برگشتن به گوش دادن
+    fun interrupt() { skip = true }
     private var mine: TextView? = null // حباب متن کاربر؛ فقط روی UI thread
 
     // مدل Vosk فقط برای نمایش زنده‌ی کلمه‌ها؛ متن نهایی را whisper سرور می‌نویسد
@@ -145,6 +149,7 @@ class Live(
 
     // false یعنی گفتگو تمام شود
     private fun answer(me: Int, wav: ByteArray): Boolean {
+        skip = false
         val t0 = System.currentTimeMillis()
         fun secs() = "%.1f".format((System.currentTimeMillis() - t0) / 1000.0)
         state("⚡ در حال نوشتن حرف شما…")
@@ -171,7 +176,7 @@ class Live(
                 val job = queue.take()
                 if (job === end) break
                 val file = try { job.get() } catch (e: Exception) { null } ?: continue
-                if (alive(me)) {
+                if (alive(me) && !skip) {
                     if (first) { first = false; state("⚡ شنیدن $heardAt ثانیه، شروع صدا ${secs()} ثانیه") }
                     play(me, file)
                 }
@@ -187,7 +192,7 @@ class Live(
             // از جمله‌ی دوم به بعد سرور سکوت اول و آخر صدا را حذف می‌کند
             val path = if (parts++ == 0) "/tts" else "/tts?gap=0"
             queue.put(tts.submit(Callable<File?> {
-                if (!alive(me)) null else File.createTempFile("live", ".mp3", app.cacheDir).apply {
+                if (!alive(me) || skip) null else File.createTempFile("live", ".mp3", app.cacheDir).apply {
                     writeBytes(Net.post(app, path, Net.text(clean)).inputStream.readBytes())
                 }
             }))
@@ -214,7 +219,7 @@ class Live(
         val p = MediaPlayer()
         try {
             p.setDataSource(f.path); p.prepare(); p.start()
-            while (alive(me) && p.isPlaying) Thread.sleep(50)
+            while (alive(me) && !skip && p.isPlaying) Thread.sleep(50)
         } catch (e: Exception) {
         } finally { p.release() }
     }
