@@ -179,13 +179,16 @@ class Live(
             }
         }
         var done = 0
+        var parts = 0
         fun say(part: String) {
             // ویرگول‌ها حذف می‌شوند تا صدا وسط جمله مکث نکند
             val clean = part.replace(Regex("[*_#`]"), "").replace(Regex("[،,؛;]"), " ").trim()
             if (clean.none { it.isLetterOrDigit() }) return
+            // از جمله‌ی دوم به بعد سرور سکوت اول و آخر صدا را حذف می‌کند
+            val path = if (parts++ == 0) "/tts" else "/tts?gap=0"
             queue.put(tts.submit(Callable<File?> {
                 if (!alive(me)) null else File.createTempFile("live", ".mp3", app.cacheDir).apply {
-                    writeBytes(Net.post(app, "/tts", Net.text(clean)).inputStream.readBytes())
+                    writeBytes(Net.post(app, path, Net.text(clean)).inputStream.readBytes())
                 }
             }))
         }
